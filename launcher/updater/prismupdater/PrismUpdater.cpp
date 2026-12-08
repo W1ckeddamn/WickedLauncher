@@ -1029,14 +1029,13 @@ void PrismUpdaterApp::backupAppDir()
     if (fileList.isEmpty()) {
         // best guess
         if (BuildConfig.BUILD_ARTIFACT.toLower().contains("linux")) {
-            fileList.append({ BuildConfig.LAUNCHER_APP_BINARY_NAME, "bin", "share", "lib" });
+            fileList.append({ BuildConfig.LAUNCHER_NAME, "bin", "share", "lib" });
         } else {  // windows by process of elimination
-            const auto exe = BuildConfig.LAUNCHER_APP_BINARY_NAME + ".exe";
             fileList.append({
                 "jars",
-                exe,
-                BuildConfig.LAUNCHER_APP_BINARY_NAME + "_filelink.exe",
-                BuildConfig.LAUNCHER_APP_BINARY_NAME + "_updater.exe",
+                QString("%1.exe").arg(BuildConfig.LAUNCHER_APP_BINARY_NAME),
+                QString("%1_filelink.exe").arg(BuildConfig.LAUNCHER_APP_BINARY_NAME),
+                QString("%1_updater.exe").arg(BuildConfig.LAUNCHER_APP_BINARY_NAME),
                 "qtlogging.ini",
                 "imageformats",
                 "iconengines",

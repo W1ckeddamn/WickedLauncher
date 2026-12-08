@@ -35,6 +35,9 @@
  *      limitations under the License.
  */
 
+#include <QPixmapCache>
+#include <iostream>
+
 #include "Application.h"
 
 #include <QDir>
@@ -346,6 +349,7 @@ int main(int argc, char* argv[])
 
     // Install message handler
     qInstallMessageHandler(messageHandler);
+    QPixmapCache::setCacheLimit(1024 * 20);
 
     // initialize Qt
     Application app(argc, argv);

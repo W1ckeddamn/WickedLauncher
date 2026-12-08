@@ -47,6 +47,7 @@
 
 #include "../Version.h"
 #include "Result.h"
+#include "minecraft/ModLoaderType.h"
 #include "modplatform/ModIndex.h"
 #include "modplatform/ResourceType.h"
 #include "net/NetJob.h"
@@ -56,6 +57,8 @@
 /* Simple class with a common interface for interacting with APIs */
 class ResourceAPI {
    public:
+    static constexpr int SearchPageSize = 25;
+
     struct SortingMethod {
         // The index of the sorting method. Used to allow for arbitrary ordering in the list of methods.
         // Used by Flame in the API request.
@@ -80,7 +83,7 @@ class ResourceAPI {
 
         std::optional<QString> search;
         std::optional<SortingMethod> sorting;
-        std::optional<ModPlatform::ModLoaderTypes> loaders;
+        QSet<ModLoaderType> loaders;
         std::optional<std::vector<Version>> versions;
         std::optional<ModPlatform::SideType> side;
         std::optional<QStringList> categoryIds;
@@ -92,7 +95,7 @@ class ResourceAPI {
         ModPlatform::IndexedPack::Ptr pack;
 
         std::optional<std::vector<Version>> mcVersions;
-        std::optional<ModPlatform::ModLoaderTypes> loaders;
+        QSet<ModLoaderType> loaders;
         ModPlatform::ResourceType resourceType;
         bool includeChangelog{};
     };
@@ -100,13 +103,15 @@ class ResourceAPI {
     struct DependencySearchArgs {
         ModPlatform::Dependency dependency;
         Version mcVersion;
-        ModPlatform::ModLoaderTypes loader;
+        QSet<ModLoaderType> loader;
         bool includeChangelog{};
     };
 
    public:
     /** Gets a list of available sorting methods for this API. */
     virtual auto getSortingMethods() const -> QList<SortingMethod> = 0;
+
+    virtual bool supportsModLoader(ModLoaderType loader) const = 0;
 
    public slots:
 

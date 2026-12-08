@@ -143,7 +143,7 @@ void PackInstallTask::onDownloadSucceeded(QByteArray* responsePtr)
     QByteArray response = std::move(*responsePtr);
     m_jobPtr.reset();
 
-    ATLauncher::PackVersion version;
+    ATLauncher::PackVersion version{};
     auto doc = Json::requireDocument(response, "ATLauncher pack manifest").and_then([&version](const auto& v) {
         auto obj = v.object();
         return ATLauncher::loadVersion(version, obj);
@@ -400,7 +400,7 @@ QString PackInstallTask::getVersionForLoader(const QString& uid)
                 // filter by minecraft version, if the loader depends on a certain version.
                 // not all mod loaders depend on a given Minecraft version, so we won't do this
                 // filtering for those loaders.
-                if (m_version.loader.type != ModPlatform::ModLoaderType::Fabric) {
+                if (m_version.loader.type != ModLoaderType::Fabric) {
                     auto iter = std::ranges::find_if(reqs, [](const Meta::Require& req) { return req.uid == "net.minecraft"; });
                     if (iter == reqs.end()) {
                         continue;
@@ -420,12 +420,12 @@ QString PackInstallTask::getVersionForLoader(const QString& uid)
                 return version->descriptor();
             }
 
-            emitFailed(tr("Failed to find version for %1 loader").arg(ModPlatform::getModLoaderAsString(m_version.loader.type)));
+            emitFailed(tr("Failed to find version for %1 loader").arg(m_version.loader.type.toString()));
             return nullptr;
         }
         if (m_version.loader.choose) {
             // Fabric Loader doesn't depend on a given Minecraft version.
-            if (m_version.loader.type == ModPlatform::ModLoaderType::Fabric) {
+            if (m_version.loader.type == ModLoaderType::Fabric) {
                 return m_support->chooseVersion(vlist, nullptr);
             }
 
@@ -1047,14 +1047,14 @@ void PackInstallTask::onModsDownloaded()
 void PackInstallTask::onModsExtracted()
 {
     qDebug() << "PackInstallTask::onModsExtracted:" << QThread::currentThreadId();
-    if (m_modExtractFuture.result()) {
+    if (const auto result = m_modExtractFuture.result(); result) {
         install();
     } else {
-        emitFailed(tr("Failed to extract mods..."));
+        emitFailed(tr("Failed to extract mods: %1").arg(result.error()));
     }
 }
 
-bool PackInstallTask::extractMods(const QMap<QString, VersionMod>& toExtract,
+Result<> PackInstallTask::extractMods(const QMap<QString, VersionMod>& toExtract,
                                   const QMap<QString, VersionMod>& toDecomp,
                                   const QMap<QString, QString>& toCopy)
 {
@@ -1082,18 +1082,11 @@ bool PackInstallTask::extractMods(const QMap<QString, VersionMod>& toExtract,
             folderToExtract = mod.extractFolder;
             static const QRegularExpression s_regex("^/");
             folderToExtract.remove(s_regex);
-            auto fullPath = FS::getSafePathInRoot(extractToPath, folderToExtract);
-            if (!fullPath) {
-                qWarning() << fullPath.error() << mod.extractFolder;
-                return false;
-            }
+            TRY_INTO(auto fullPath, FS::getSafePathInRoot(extractToPath, folderToExtract))
         }
 
         qDebug() << "Extracting " + mod.file + " to " + extractToDir;
-        if (const auto result = MMCZip::extractDir(modPath, folderToExtract, extractToPath); !result) {
-            qWarning() << "Failed to extract:" << result.error();
-            return false;
-        }
+        TRY(MMCZip::extractDir(modPath, folderToExtract, extractToPath))
     }
 
     for (auto iter = toDecomp.begin(); iter != toDecomp.end(); iter++) {
@@ -1104,17 +1097,9 @@ bool PackInstallTask::extractMods(const QMap<QString, VersionMod>& toExtract,
         QDir extractDir(m_stagingPath);
         auto extractToPath = FS::PathCombine(extractDir.absolutePath(), "minecraft", extractToDir, mod.decompFile);
 
-        auto fullPath = FS::getSafePathInRoot(extractToPath, mod.decompFile);
-        if (!fullPath) {
-            qWarning() << fullPath.error() << mod.decompFile;
-            return false;
-        }
-
+        TRY_INTO(auto fullPath, FS::getSafePathInRoot(extractToPath, mod.decompFile))
         qDebug() << "Extracting " + mod.decompFile + " to " + extractToDir;
-        if (const auto result = MMCZip::extractFile(modPath, mod.decompFile, extractToPath); !result) {
-            qWarning() << "Failed to extract" << mod.decompFile << "-" << result.error();
-            return false;
-        }
+        TRY(MMCZip::extractFile(modPath, mod.decompFile, extractToPath))
     }
 
     for (auto iter = toCopy.begin(); iter != toCopy.end(); iter++) {
@@ -1125,19 +1110,15 @@ bool PackInstallTask::extractMods(const QMap<QString, VersionMod>& toExtract,
         // the copy from the Configs.zip
         QFileInfo fileInfo(to);
         if (fileInfo.exists()) {
-            if (!FS::deletePath(to)) {
-                qWarning() << "Failed to delete" << to;
-                return false;
-            }
+            TRY(FS::deleteRecursively(to))
         }
 
         FS::copy fileCopyOperation(from, to);
         if (!fileCopyOperation()) {
-            qWarning() << "Failed to copy" << from << "to" << to;
-            return false;
+            return std::unexpected{ tr("Failed to copy %1 to %2. Check the launcher logs for details.").arg(from, to) };
         }
     }
-    return true;
+    return {};
 }
 
 void PackInstallTask::install()
@@ -1163,46 +1144,24 @@ void PackInstallTask::install()
         components->setComponentVersion("net.minecraft", m_version.minecraft, true);
 
         // Loader
-        switch (m_version.loader.type) {
-            case ModPlatform::ModLoaderType::NeoForge: {
-                auto version = getVersionForLoader("net.neoforged");
-                if (version == nullptr) {
-                    return;
-                }
-
-                components->setComponentVersion("net.neoforged", version);
-                break;
-            }
-            case ModPlatform::ModLoaderType::Forge: {
-                auto version = getVersionForLoader("net.minecraftforge");
-                if (version == nullptr) {
-                    return;
-                }
-
-                components->setComponentVersion("net.minecraftforge", version);
-                break;
-            }
-            case ModPlatform::ModLoaderType::Fabric: {
-                auto version = getVersionForLoader("net.fabricmc.fabric-loader");
-                if (version == nullptr) {
-                    return;
-                }
-
-                components->setComponentVersion("net.fabricmc.fabric-loader", version);
-                break;
-            }
-            case ModPlatform::ModLoaderType::None: {
-                break;
-            }
-            default: {
-                emitFailed(tr("Unknown loader type: ") + ModPlatform::getModLoaderAsString(m_version.loader.type));
+        if (m_version.loader.type.isValid()) {
+            const auto component = m_version.loader.type.componentId();
+            if (!component.has_value()) {
+                emitFailed(tr("Cannot install unsupported loader: %1").arg(m_version.loader.type.displayName()));
                 return;
             }
+
+            const auto version = getVersionForLoader(component.value());
+            if (version == nullptr) {
+                // FIXME: really? shouldn't we emitFailed?
+                return;
+            }
+            components->setComponentVersion(component.value(), version);
         }
 
         for (const auto& componentUid : m_componentsToInstall.keys()) {
-            auto version = m_componentsToInstall.value(componentUid);
-            components->setComponentVersion(componentUid, version->version());
+            auto versionToInstall = m_componentsToInstall.value(componentUid);
+            components->setComponentVersion(componentUid, versionToInstall->version());
         }
 
         components->installJarMods(m_jarmods);

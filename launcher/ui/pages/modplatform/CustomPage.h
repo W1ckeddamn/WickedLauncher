@@ -38,6 +38,7 @@
 #include <QWidget>
 
 #include "BaseVersion.h"
+#include "minecraft/ModLoaderType.h"
 #include "ui/pages/BasePage.h"
 
 namespace Ui {
@@ -61,11 +62,6 @@ class CustomPage : public QWidget, public BasePage {
 
     void openedImpl() override;
 
-    BaseVersion::Ptr selectedVersion() const;
-    BaseVersion::Ptr selectedLoaderVersion() const;
-    QString selectedLoader() const;
-    QString selectedLoaderName() const;
-
    public slots:
     void setSelectedVersion(BaseVersion::Ptr version);
     void setSelectedLoaderVersion(BaseVersion::Ptr version);
@@ -74,11 +70,10 @@ class CustomPage : public QWidget, public BasePage {
     /// When set, the instance created from this page is a dedicated server.
     void setServerOnly(bool serverOnly);
 
-   private slots:
-    void filterChanged();
-    void loaderFilterChanged();
-
    private:
+    void filterChanged();
+    void updateLoaderList();
+
     void refresh();
     void loaderRefresh();
     void suggestCurrent();
@@ -89,7 +84,7 @@ class CustomPage : public QWidget, public BasePage {
     Ui::CustomPage* m_ui = nullptr;
     BaseVersion::Ptr m_selectedVersion;
     BaseVersion::Ptr m_selectedLoaderVersion;
-    QString m_selectedLoader;
+    ModLoaderType m_selectedLoader{};
     bool m_serverOnly = false;
 };
 

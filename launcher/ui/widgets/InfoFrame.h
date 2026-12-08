@@ -62,10 +62,9 @@ class InfoFrame : public QFrame {
 
     void clear();
 
-    void updateWithMod(Mod const& m);
+    void updateWithMod(Mod& m);
     void updateWithResource(Resource const& resource);
     void updateWithSchematic(SchematicResource& schem);
-    void updateWithResourcePack(ResourcePack& rp);
     void updateWithDataPack(DataPack& rp);
     void updateWithTexturePack(TexturePack& tp);
 

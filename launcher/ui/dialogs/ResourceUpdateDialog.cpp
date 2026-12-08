@@ -54,7 +54,7 @@ ResourceUpdateDialog::ResourceUpdateDialog(QWidget* parent,
                                            ResourceFolderModel* resourceModel,
                                            QList<Resource*>& searchFor,
                                            bool includeDeps,
-                                           QList<ModPlatform::ModLoaderType> loadersList,
+                                           QSet<ModLoaderType> loadersList,
                                            std::vector<ModPlatform::IndexedVersionType> releaseTypes)
     : ReviewMessageBox(parent, tr("Confirm resources to update"), "")
     , m_parent(parent)
@@ -236,7 +236,10 @@ void ResourceUpdateDialog::checkCandidates()
                     warnings = depTask->warnings();
                 }
                 if (warnings.count()) {
-                    CustomMessageBox::selectable(this, tr("Warnings"), warnings.join('\n'), QMessageBox::Warning)->exec();
+                    CustomMessageBox::selectable(this, tr("Warnings"),
+                                                 warnings.join('\n') + "\nThe mod may not work correctly without it.",
+                                                 QMessageBox::Warning)
+                        ->exec();
                 }
             });
 

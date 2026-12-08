@@ -34,13 +34,29 @@ jobs:
           git fetch upstream develop
 
           # Сливаем без коммита: CI-файлы форка нужно оставить своими.
-          git merge upstream/develop --no-ff --no-commit --allow-unrelated-histories
+          # При конфликте git merge завершается с кодом 1, поэтому ошибку
+          # здесь не считаем фатальной: конфликты проверяются ниже.
+          git merge upstream/develop --no-ff --no-commit --allow-unrelated-histories || true
+
+          if ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+            echo "Already up to date with upstream."
+            exit 0
+          fi
 
           # GITHUB_TOKEN не может пушить файлы workflow, а CI у форка свой.
           # shortcut: изменения CI из upstream пропускаются; переносить вручную, когда нужно.
           git rm -r -q --cached .github/workflows
           git checkout HEAD -- .github/workflows
           git clean -fdq .github/workflows
+
+          # Конфликты вне .github/workflows автоматически не разрешаются.
+          conflicts="$(git diff --name-only --diff-filter=U)"
+          if [ -n "$conflicts" ]; then
+            echo "::error::Upstream merge has conflicts that need a manual merge:"
+            echo "$conflicts"
+            git merge --abort
+            exit 1
+          fi
 
           if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
             if git diff --cached --quiet; then

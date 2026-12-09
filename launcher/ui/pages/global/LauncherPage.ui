@@ -518,6 +518,16 @@
            </widget>
           </item>
           <item>
+           <widget class="QCheckBox" name="checkModsBeforeLaunchCheckBox">
+            <property name="toolTip">
+             <string>Before launching, look for missing dependencies, duplicate or conflicting mods and mods made for another Minecraft version.</string>
+            </property>
+            <property name="text">
+             <string>Check mods before launching</string>
+            </property>
+           </widget>
+          </item>
+          <item>
            <widget class="QCheckBox" name="modpackUpdatePromptBtn">
             <property name="toolTip">
              <string>When creating a new modpack instance, suggest updating an existing instance instead.</string>

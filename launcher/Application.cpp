@@ -48,6 +48,7 @@
 #include "Json.h"
 #include "java/JavaInstallList.h"
 #include "minecraft/SafeMode.h"
+#include "minecraft/PackProfile.h"
 #include "minecraft/mod/ModChecker.h"
 #include "net/PasteUpload.h"
 #include "tasks/Task.h"
@@ -1744,7 +1745,8 @@ bool Application::checkModsBeforeLaunch(MinecraftInstance* instance, QWidget* pa
         return true;
     }
 
-    const auto issues = ModChecker::check(instance->modsRoot());
+    const auto issues =
+        ModChecker::check(instance->modsRoot(), instance->getPackProfile()->getComponentVersion(QStringLiteral("net.minecraft")));
     if (issues.isEmpty()) {
         return true;
     }

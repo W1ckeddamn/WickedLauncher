@@ -25,6 +25,12 @@ class ModCheckerTest : public QObject {
     void declaredConflict();
     void scanDirectory();
     void unreadableJarIsReported();
+    void fabricMinecraftPredicates_data();
+    void fabricMinecraftPredicates();
+    void mavenMinecraftRanges_data();
+    void mavenMinecraftRanges();
+    void parsersKeepMinecraftVersions();
+    void wrongMinecraftVersionIsReported();
 };
 
 namespace {
@@ -245,6 +251,116 @@ void ModCheckerTest::unreadableJarIsReported()
 
     const auto issues = ModChecker::check(dir.path());
     QVERIFY(hasSummary(issues, QStringLiteral("Could not read mod metadata")));
+}
+
+void ModCheckerTest::fabricMinecraftPredicates_data()
+{
+    QTest::addColumn<QString>("predicate");
+    QTest::addColumn<QString>("game");
+    QTest::addColumn<int>("expected");  // 1 = matches, 0 = does not, -1 = undecidable
+
+    // Real predicates from mods built for 26.3 running on 26.4.
+    QTest::newRow("exact other") << QStringLiteral("26.3") << QStringLiteral("26.4") << 0;
+    QTest::newRow("exact same") << QStringLiteral("26.4") << QStringLiteral("26.4") << 1;
+    QTest::newRow("exact padded") << QStringLiteral("26.4.0") << QStringLiteral("26.4") << 1;
+    QTest::newRow("tilde other") << QStringLiteral("~26.3") << QStringLiteral("26.4") << 0;
+    QTest::newRow("tilde prerelease") << QStringLiteral("~26.3-") << QStringLiteral("26.4") << 0;
+    QTest::newRow("tilde patch") << QStringLiteral("~26.3") << QStringLiteral("26.3.2") << 1;
+    QTest::newRow("range excludes") << QStringLiteral(">=26.3.0 <26.4.0-0") << QStringLiteral("26.4") << 0;
+    QTest::newRow("range includes") << QStringLiteral(">=26.3 <26.5") << QStringLiteral("26.4") << 1;
+    QTest::newRow("old range") << QStringLiteral(">=1.21.10 <1.22") << QStringLiteral("26.4") << 0;
+    QTest::newRow("lower bound") << QStringLiteral(">=1.20") << QStringLiteral("26.4") << 1;
+    QTest::newRow("caret") << QStringLiteral("^1.21") << QStringLiteral("1.21.4") << 1;
+    QTest::newRow("caret next major") << QStringLiteral("^1.21") << QStringLiteral("26.4") << 0;
+    QTest::newRow("wildcard match") << QStringLiteral("26.4.x") << QStringLiteral("26.4.1") << 1;
+    QTest::newRow("wildcard miss") << QStringLiteral("1.21.x") << QStringLiteral("26.4") << 0;
+    QTest::newRow("any") << QStringLiteral("*") << QStringLiteral("26.4") << 1;
+    QTest::newRow("or") << QStringLiteral("26.3 || 26.4") << QStringLiteral("26.4") << 1;
+    QTest::newRow("newer than rc") << QStringLiteral(">26.4-rc.1") << QStringLiteral("26.4") << 1;
+    QTest::newRow("exact rc is undecidable") << QStringLiteral("26.4-rc.1") << QStringLiteral("26.4") << -1;
+    QTest::newRow("snapshot game is undecidable") << QStringLiteral("~26.3") << QStringLiteral("26w14a") << -1;
+    QTest::newRow("prerelease game is undecidable") << QStringLiteral("~26.3") << QStringLiteral("26.4-rc-1") << -1;
+}
+
+void ModCheckerTest::fabricMinecraftPredicates()
+{
+    QFETCH(QString, predicate);
+    QFETCH(QString, game);
+    QFETCH(int, expected);
+    const auto result = ModChecker::fabricPredicateMatches(predicate, game);
+    QCOMPARE(result.has_value() ? (*result ? 1 : 0) : -1, expected);
+}
+
+void ModCheckerTest::mavenMinecraftRanges_data()
+{
+    QTest::addColumn<QString>("range");
+    QTest::addColumn<QString>("game");
+    QTest::addColumn<int>("expected");
+
+    QTest::newRow("inside") << QStringLiteral("[1.20.1,1.21)") << QStringLiteral("1.20.4") << 1;
+    QTest::newRow("upper exclusive") << QStringLiteral("[1.20.1,1.21)") << QStringLiteral("1.21") << 0;
+    QTest::newRow("lower inclusive") << QStringLiteral("[1.20.1,1.21)") << QStringLiteral("1.20.1") << 1;
+    QTest::newRow("lower exclusive") << QStringLiteral("(1.20.1,1.21)") << QStringLiteral("1.20.1") << 0;
+    QTest::newRow("open upper") << QStringLiteral("[1.20,)") << QStringLiteral("26.4") << 1;
+    QTest::newRow("exact") << QStringLiteral("[1.20.1]") << QStringLiteral("1.20.1") << 1;
+    QTest::newRow("exact miss") << QStringLiteral("[1.20.1]") << QStringLiteral("1.20.2") << 0;
+    QTest::newRow("union") << QStringLiteral("[1.19,1.19.4],[1.20.1,1.20.4]") << QStringLiteral("1.20.2") << 1;
+    QTest::newRow("bare version is a hint") << QStringLiteral("1.20.1") << QStringLiteral("26.4") << 1;
+}
+
+void ModCheckerTest::mavenMinecraftRanges()
+{
+    QFETCH(QString, range);
+    QFETCH(QString, game);
+    QFETCH(int, expected);
+    const auto result = ModChecker::mavenRangeMatches(range, game);
+    QCOMPARE(result.has_value() ? (*result ? 1 : 0) : -1, expected);
+}
+
+void ModCheckerTest::parsersKeepMinecraftVersions()
+{
+    auto fabric = ModChecker::parseFabric(R"({"id":"a","depends":{"minecraft":[">=26.3 <26.4","26.5"]}})");
+    QCOMPARE(fabric.minecraftVersions, (QStringList{ ">=26.3 <26.4", "26.5" }));
+    QVERIFY(!fabric.mavenRange);
+
+    auto quilt = ModChecker::parseQuilt(
+        R"({"quilt_loader":{"id":"q","depends":[{"id":"minecraft","versions":{"any":["1.20.1","1.20.2"]}}]}})");
+    QCOMPARE(quilt.minecraftVersions, (QStringList{ "1.20.1", "1.20.2" }));
+
+    auto forge = ModChecker::parseForgeToml(R"(
+modLoader="javafml"
+loaderVersion="[47,)"
+[[mods]]
+modId="f"
+[[dependencies.f]]
+modId="minecraft"
+mandatory=true
+versionRange="[1.20.1,1.21)"
+)");
+    QVERIFY2(forge.error.isEmpty(), qPrintable(forge.error));
+    QCOMPARE(forge.minecraftVersions, QStringList{ "[1.20.1,1.21)" });
+    QVERIFY(forge.mavenRange);
+}
+
+void ModCheckerTest::wrongMinecraftVersionIsReported()
+{
+    const auto old = ModChecker::parseFabric(R"({"id":"lighty","name":"Lighty","version":"4.0.1","depends":{"minecraft":"~26.3"}})",
+                                             QStringLiteral("lighty-26.3.jar"));
+    const auto current =
+        ModChecker::parseFabric(R"({"id":"sodium","version":"0.9.4","depends":{"minecraft":">=26.4 <26.5"}})", QStringLiteral("sodium.jar"));
+    const auto unknown = ModChecker::parseFabric(R"({"id":"odd","depends":{"minecraft":"26.4-rc.1"}})", QStringLiteral("odd.jar"));
+
+    auto issues = ModChecker::analyze({ old, current, unknown }, QStringLiteral("26.4"));
+    QCOMPARE(countSeverity(issues, ModChecker::Issue::Severity::Error), 1);
+    QVERIFY(hasSummary(issues, QStringLiteral("another Minecraft version")));
+    QVERIFY(hasDetails(issues, QStringLiteral("lighty-26.3.jar")));
+    QVERIFY(!hasDetails(issues, QStringLiteral("sodium.jar")));
+    QVERIFY(!hasDetails(issues, QStringLiteral("odd.jar")));
+    QCOMPARE(issues.first().files, QStringList{ "lighty-26.3.jar" });
+
+    // Without a game version (or with a snapshot) nothing is guessed.
+    QVERIFY(ModChecker::analyze({ old }).isEmpty());
+    QVERIFY(ModChecker::analyze({ old }, QStringLiteral("26w14a")).isEmpty());
 }
 
 QTEST_GUILESS_MAIN(ModCheckerTest)

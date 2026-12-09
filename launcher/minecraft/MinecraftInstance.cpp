@@ -389,7 +389,7 @@ void MinecraftInstance::populateLaunchMenu(QMenu* menu)
     QAction* checkMods = menu->addAction(tr("Check &Mods…"));
     checkMods->setEnabled(hasMods);
     connect(checkMods, &QAction::triggered, this, [this] {
-        const auto issues = ModChecker::check(modsRoot());
+        const auto issues = ModChecker::check(modsRoot(), getPackProfile()->getComponentVersion(QStringLiteral("net.minecraft")));
         if (issues.isEmpty()) {
             QMessageBox::information(QApplication::activeWindow(), tr("Mod check"),
                                      tr("No problems were found in the mods folder."));

@@ -18,6 +18,8 @@
 #include <algorithm>
 #include <utility>
 
+#include <QRegularExpression>
+#include <iterator>
 #include <toml++/toml.h>
 
 #include "archive/ArchiveReader.h"
@@ -84,6 +86,153 @@ QJsonObject parseObject(const QByteArray& data)
     }
     return document.object();
 }
+
+//! Version predicates from a JSON string or array of strings.
+QStringList versionList(const QJsonValue& value)
+{
+    QStringList result;
+    if (value.isString()) {
+        result.append(value.toString());
+    } else if (value.isArray()) {
+        for (const auto& entry : value.toArray()) {
+            if (entry.isString()) {
+                result.append(entry.toString());
+            }
+        }
+    } else if (value.isObject()) {
+        // Quilt: {"any": [...]} lists alternatives. Other forms are left unchecked.
+        const auto any = value.toObject().value(QStringLiteral("any"));
+        if (any.isArray()) {
+            result = versionList(any);
+        }
+    }
+    result.removeAll(QString());
+    return result;
+}
+
+/**
+ * "26.4" -> {26, 4}. Build metadata ("+...") is dropped. A pre-release suffix ("-rc.1") is dropped
+ * when `allowSuffix` is set, otherwise the version is treated as unknown. Snapshots such as
+ * "25w14a" are always unknown.
+ */
+std::optional<QList<int>> numericVersion(QString text, bool allowSuffix)
+{
+    text = text.trimmed();
+    if (const auto plus = text.indexOf(QLatin1Char('+')); plus >= 0) {
+        text.truncate(plus);
+    }
+    if (const auto dash = text.indexOf(QLatin1Char('-')); dash >= 0) {
+        if (!allowSuffix) {
+            return std::nullopt;
+        }
+        text.truncate(dash);
+    }
+    if (text.isEmpty()) {
+        return std::nullopt;
+    }
+    QList<int> parts;
+    for (const auto& part : text.split(QLatin1Char('.'))) {
+        bool ok = false;
+        const int value = part.toInt(&ok);
+        if (!ok || value < 0) {
+            return std::nullopt;
+        }
+        parts.append(value);
+    }
+    return parts;
+}
+
+//! Missing components count as 0, so 26.3 == 26.3.0.
+int compareVersions(const QList<int>& left, const QList<int>& right)
+{
+    const auto size = std::max(left.size(), right.size());
+    for (qsizetype i = 0; i < size; ++i) {
+        const int a = i < left.size() ? left.at(i) : 0;
+        const int b = i < right.size() ? right.at(i) : 0;
+        if (a != b) {
+            return a < b ? -1 : 1;
+        }
+    }
+    return 0;
+}
+
+bool isWildcard(const QString& part)
+{
+    return part == QStringLiteral("x") || part == QStringLiteral("X") || part == QStringLiteral("*");
+}
+
+//! One Fabric/Quilt comparator such as ">=26.3", "~26.3", "1.21.x" or "*".
+std::optional<bool> fabricTermMatches(QString term, const QList<int>& game)
+{
+    term = term.trimmed();
+    if (term.isEmpty() || term == QStringLiteral("*")) {
+        return true;
+    }
+
+    QString op;
+    for (const auto* candidate : { ">=", "<=", ">", "<", "=", "~", "^" }) {
+        if (term.startsWith(QLatin1String(candidate))) {
+            op = QLatin1String(candidate);
+            term = term.mid(op.size()).trimmed();
+            break;
+        }
+    }
+
+    // "1.21.x": every component before the wildcard has to match.
+    const auto parts = term.split(QLatin1Char('.'));
+    if (const auto wildcard = std::find_if(parts.begin(), parts.end(), isWildcard); wildcard != parts.end()) {
+        if (!op.isEmpty() && op != QStringLiteral("=")) {
+            return std::nullopt;
+        }
+        for (auto it = parts.begin(); it != wildcard; ++it) {
+            bool ok = false;
+            const int value = it->toInt(&ok);
+            const auto index = std::distance(parts.begin(), it);
+            if (!ok) {
+                return std::nullopt;
+            }
+            if ((index < game.size() ? game.at(index) : 0) != value) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    const bool hasSuffix = term.contains(QLatin1Char('-'));
+    const auto bound = numericVersion(term, true);
+    if (!bound) {
+        return std::nullopt;
+    }
+    const int cmp = compareVersions(game, *bound);
+
+    if (op == QStringLiteral(">=")) {
+        return cmp >= 0;
+    }
+    if (op == QStringLiteral(">")) {
+        // A release is newer than its own pre-releases: ">26.4-rc.1" accepts 26.4.
+        return hasSuffix ? cmp >= 0 : cmp > 0;
+    }
+    if (op == QStringLiteral("<=")) {
+        return cmp <= 0;
+    }
+    if (op == QStringLiteral("<")) {
+        return cmp < 0;
+    }
+    if (op == QStringLiteral("~") || op == QStringLiteral("^")) {
+        auto upper = *bound;
+        if (op == QStringLiteral("~") && upper.size() >= 2) {
+            upper = { upper.at(0), upper.at(1) + 1 };
+        } else {
+            upper = { upper.at(0) + 1 };
+        }
+        return cmp >= 0 && compareVersions(game, upper) < 0;
+    }
+    // Exact match. A pre-release ("26.4-rc.1") never equals a release, but do not guess.
+    if (hasSuffix) {
+        return std::nullopt;
+    }
+    return cmp == 0;
+}
 }  // namespace
 
 namespace ModChecker {
@@ -110,7 +259,11 @@ ModInfo parseFabric(const QByteArray& json, const QString& file)
 
     const auto depends = object.value(QStringLiteral("depends")).toObject();
     for (auto it = depends.begin(); it != depends.end(); ++it) {
-        info.required.insert(normalize(it.key()));
+        const auto id = normalize(it.key());
+        info.required.insert(id);
+        if (id == QStringLiteral("minecraft")) {
+            info.minecraftVersions = versionList(it.value());
+        }
     }
 
     const auto breaks = object.value(QStringLiteral("breaks")).toObject();
@@ -148,7 +301,11 @@ ModInfo parseQuilt(const QByteArray& json, const QString& file)
         if (dependency.value(QStringLiteral("optional")).toBool()) {
             continue;
         }
-        info.required.insert(normalize(dependency.value(QStringLiteral("id")).toString()));
+        const auto id = normalize(dependency.value(QStringLiteral("id")).toString());
+        info.required.insert(id);
+        if (id == QStringLiteral("minecraft")) {
+            info.minecraftVersions = versionList(dependency.value(QStringLiteral("versions")));
+        }
     }
 
     for (const auto& value : loader.value(QStringLiteral("breaks")).toArray()) {
@@ -213,6 +370,15 @@ ModInfo parseForgeToml(const QByteArray& tomlData, const QString& file, bool neo
             const auto id = normalize(QString::fromStdString(modId->get()));
             if (id.isEmpty() || id == info.id) {
                 continue;
+            }
+            if (id == QStringLiteral("minecraft")) {
+                if (auto range = (*dependency)["versionRange"].as_string()) {
+                    const auto text = QString::fromStdString(range->get()).trimmed();
+                    if (!text.isEmpty()) {
+                        info.minecraftVersions = { text };
+                        info.mavenRange = true;
+                    }
+                }
             }
 
             QString type;
@@ -386,7 +552,7 @@ QList<ModInfo> scan(const QString& modsDir)
     return mods;
 }
 
-QList<Issue> analyze(const QList<ModInfo>& mods)
+QList<Issue> analyze(const QList<ModInfo>& mods, const QString& gameVersion)
 {
     QList<Issue> issues;
 
@@ -499,6 +665,44 @@ QList<Issue> analyze(const QList<ModInfo>& mods)
         }
     }
 
+    // Mods made for another Minecraft version. Undecidable predicates (snapshots, unusual syntax)
+    // are skipped rather than reported, so this never blocks a working setup by guesswork.
+    if (!gameVersion.isEmpty() && numericVersion(gameVersion, false)) {
+        QStringList details;
+        QStringList files;
+        for (const auto& mod : mods) {
+            if (mod.minecraftVersions.isEmpty()) {
+                continue;
+            }
+            bool matched = false;
+            bool unknown = false;
+            for (const auto& accepted : mod.minecraftVersions) {
+                const auto result =
+                    mod.mavenRange ? mavenRangeMatches(accepted, gameVersion) : fabricPredicateMatches(accepted, gameVersion);
+                if (!result) {
+                    unknown = true;
+                } else if (*result) {
+                    matched = true;
+                    break;
+                }
+            }
+            if (matched || unknown) {
+                continue;
+            }
+            details.append(QCoreApplication::translate("ModChecker", "%1 %2 needs Minecraft %3 (%4)")
+                               .arg(displayName(mod), mod.version,
+                                    mod.minecraftVersions.join(QCoreApplication::translate("ModChecker", " or ")), mod.file));
+            files.append(mod.file);
+        }
+        if (!files.isEmpty()) {
+            issues.append({ Issue::Severity::Error,
+                            QCoreApplication::translate("ModChecker", "%n mod(s) made for another Minecraft version", "", static_cast<int>(files.size())),
+                            QCoreApplication::translate("ModChecker", "This instance runs Minecraft %1. Update these mods or disable them:\n%2")
+                                .arg(gameVersion, details.join(QLatin1Char('\n'))),
+                            files });
+        }
+    }
+
     for (const auto& mod : mods) {
         if (mod.error.isEmpty()) {
             continue;
@@ -515,9 +719,109 @@ QList<Issue> analyze(const QList<ModInfo>& mods)
     return issues;
 }
 
-QList<Issue> check(const QString& modsDir)
+QList<Issue> check(const QString& modsDir, const QString& gameVersion)
 {
-    return analyze(scan(modsDir));
+    return analyze(scan(modsDir), gameVersion);
+}
+
+std::optional<bool> fabricPredicateMatches(const QString& predicate, const QString& gameVersion)
+{
+    const auto game = numericVersion(gameVersion, false);
+    if (!game) {
+        return std::nullopt;
+    }
+    // "a || b" lists alternatives; space-separated comparators must all hold.
+    bool unknown = false;
+    for (const auto& alternative : predicate.split(QStringLiteral("||"))) {
+        bool all = true;
+        bool alternativeUnknown = false;
+        for (const auto& term : alternative.split(QLatin1Char(' '), Qt::SkipEmptyParts)) {
+            const auto result = fabricTermMatches(term, *game);
+            if (!result) {
+                alternativeUnknown = true;
+            } else if (!*result) {
+                all = false;
+                break;
+            }
+        }
+        if (!all) {
+            continue;
+        }
+        if (!alternativeUnknown) {
+            return true;
+        }
+        unknown = true;
+    }
+    if (unknown) {
+        return std::nullopt;
+    }
+    return false;
+}
+
+std::optional<bool> mavenRangeMatches(const QString& range, const QString& gameVersion)
+{
+    const auto game = numericVersion(gameVersion, false);
+    if (!game) {
+        return std::nullopt;
+    }
+    const auto text = range.trimmed();
+    if (text.isEmpty() || text == QStringLiteral("*")) {
+        return true;
+    }
+    // A bare version is only a recommendation in Maven, not a requirement.
+    if (!text.startsWith(QLatin1Char('[')) && !text.startsWith(QLatin1Char('('))) {
+        return true;
+    }
+
+    static const QRegularExpression s_range(QStringLiteral("([\\[(])([^\\])]*)([\\])])"));
+    bool unknown = false;
+    auto matches = s_range.globalMatch(text);
+    while (matches.hasNext()) {
+        const auto match = matches.next();
+        const bool lowerInclusive = match.captured(1) == QStringLiteral("[");
+        const bool upperInclusive = match.captured(3) == QStringLiteral("]");
+        const auto bounds = match.captured(2).split(QLatin1Char(','));
+
+        if (bounds.size() == 1) {
+            const auto exact = numericVersion(bounds.first(), true);
+            if (!exact) {
+                unknown = true;
+            } else if (compareVersions(*game, *exact) == 0) {
+                return true;
+            }
+            continue;
+        }
+
+        bool inside = true;
+        bool rangeUnknown = false;
+        const auto lower = bounds.at(0).trimmed();
+        const auto upper = bounds.at(1).trimmed();
+        if (!lower.isEmpty()) {
+            if (const auto bound = numericVersion(lower, true); !bound) {
+                rangeUnknown = true;
+            } else {
+                const int cmp = compareVersions(*game, *bound);
+                inside = inside && (lowerInclusive ? cmp >= 0 : cmp > 0);
+            }
+        }
+        if (!upper.isEmpty()) {
+            if (const auto bound = numericVersion(upper, true); !bound) {
+                rangeUnknown = true;
+            } else {
+                const int cmp = compareVersions(*game, *bound);
+                inside = inside && (upperInclusive ? cmp <= 0 : cmp < 0);
+            }
+        }
+        if (rangeUnknown) {
+            unknown = true;
+        } else if (inside) {
+            return true;
+        }
+    }
+    if (unknown) {
+        return std::nullopt;
+    }
+    return false;
 }
 
 }  // namespace ModChecker

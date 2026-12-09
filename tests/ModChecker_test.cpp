@@ -327,7 +327,7 @@ void ModCheckerTest::parsersKeepMinecraftVersions()
         R"({"quilt_loader":{"id":"q","depends":[{"id":"minecraft","versions":{"any":["1.20.1","1.20.2"]}}]}})");
     QCOMPARE(quilt.minecraftVersions, (QStringList{ "1.20.1", "1.20.2" }));
 
-    auto forge = ModChecker::parseForgeToml(R"(
+    auto forge = ModChecker::parseForgeToml(R"toml(
 modLoader="javafml"
 loaderVersion="[47,)"
 [[mods]]
@@ -336,7 +336,7 @@ modId="f"
 modId="minecraft"
 mandatory=true
 versionRange="[1.20.1,1.21)"
-)");
+)toml");
     QVERIFY2(forge.error.isEmpty(), qPrintable(forge.error));
     QCOMPARE(forge.minecraftVersions, QStringList{ "[1.20.1,1.21)" });
     QVERIFY(forge.mavenRange);

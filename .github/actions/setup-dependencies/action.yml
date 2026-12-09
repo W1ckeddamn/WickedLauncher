@@ -79,7 +79,7 @@ runs:
         echo "VCPKG_BINARY_SOURCES=clear;default,readwrite" >> "$GITHUB_ENV"
 
     - name: Cache vcpkg binary archives
-      uses: actions/cache@v4
+      uses: actions/cache@v6.1.0
       with:
         path: ${{ github.workspace }}/.vcpkg_archives
         key: ${{ runner.os }}-${{ runner.arch }}-${{ inputs.artifact-name }}-vcpkg-${{ hashFiles('vcpkg.json', 'vcpkg-configuration.json') }}

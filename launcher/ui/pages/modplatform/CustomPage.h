@@ -66,10 +66,6 @@ class CustomPage : public QWidget, public BasePage {
     void setSelectedVersion(BaseVersion::Ptr version);
     void setSelectedLoaderVersion(BaseVersion::Ptr version);
 
-   protected:
-    /// When set, the instance created from this page is a dedicated server.
-    void setServerOnly(bool serverOnly);
-
    private:
     void filterChanged();
     void updateLoaderList();
@@ -82,20 +78,8 @@ class CustomPage : public QWidget, public BasePage {
     bool m_initialized = false;
     NewInstanceDialog* m_dialog = nullptr;
     Ui::CustomPage* m_ui = nullptr;
+    bool m_versionSetByUser = false;
     BaseVersion::Ptr m_selectedVersion;
     BaseVersion::Ptr m_selectedLoaderVersion;
     ModLoaderType m_selectedLoader{};
-    bool m_serverOnly = false;
-};
-
-/// Same version/loader picker as CustomPage, but creates a dedicated server instance.
-class ServerCustomPage final : public CustomPage {
-    Q_OBJECT
-
-   public:
-    explicit ServerCustomPage(NewInstanceDialog* dialog, QWidget* parent = nullptr);
-
-    QString displayName() const override { return tr("Server"); }
-    QIcon icon() const override { return QIcon::fromTheme(QStringLiteral("server")); }
-    QString id() const override { return QStringLiteral("server"); }
 };

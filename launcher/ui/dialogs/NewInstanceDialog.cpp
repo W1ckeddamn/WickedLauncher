@@ -66,6 +66,7 @@
 #include <utility>
 
 #include "ui/pages/modplatform/CustomPage.h"
+#include "ui/pages/modplatform/ServerInstancePage.h"
 #include "ui/pages/modplatform/ImportPage.h"
 #include "ui/pages/modplatform/atlauncher/AtlPage.h"
 #include "ui/pages/modplatform/flame/FlamePage.h"
@@ -246,7 +247,7 @@ QList<BasePage*> NewInstanceDialog::getPages()
     m_importPage = new ImportPage(this);
 
     pages.append(new CustomPage(this));
-    pages.append(new ServerCustomPage(this));
+    pages.append(new ServerInstancePage(this));
     pages.append(m_importPage);
     pages.append(new AtlPage(this));
     pages.append(new FlamePage(this));

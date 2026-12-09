@@ -150,6 +150,35 @@ class ServerManagerTest : public QObject {
         QCOMPARE(loaded.kind, ServerManager::Kind::Fabric);
     }
 
+    void configFolderFollowsInstance()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QDir root(dir.path());
+        QVERIFY(root.mkpath(QStringLiteral("old/server")));
+
+        ServerManager::Config config;
+        config.directory = root.filePath(QStringLiteral("old/server"));
+        QString error;
+        QVERIFY2(ServerManager::saveConfig(root.filePath(QStringLiteral("old/wicked-server.json")), config, &error), qPrintable(error));
+
+        QFile saved(root.filePath(QStringLiteral("old/wicked-server.json")));
+        QVERIFY(saved.open(QIODevice::ReadOnly));
+        QVERIFY(saved.readAll().contains("\"directory\": \"server\""));
+        saved.close();
+
+        // Moving the instance (for example out of the staging folder) keeps the server folder inside it.
+        QVERIFY(root.rename(QStringLiteral("old"), QStringLiteral("new")));
+        const auto loaded = ServerManager::loadConfig(root.filePath(QStringLiteral("new/wicked-server.json")), {});
+        QCOMPARE(loaded.directory, QDir::cleanPath(root.filePath(QStringLiteral("new/server"))));
+
+        // Folders outside the instance stay absolute.
+        ServerManager::Config outside;
+        outside.directory = root.filePath(QStringLiteral("elsewhere"));
+        QVERIFY2(ServerManager::saveConfig(root.filePath(QStringLiteral("new/wicked-server.json")), outside, &error), qPrintable(error));
+        QCOMPARE(ServerManager::loadConfig(root.filePath(QStringLiteral("new/wicked-server.json")), {}).directory, outside.directory);
+    }
+
     void inspectVanillaServer()
     {
         QTemporaryDir dir;

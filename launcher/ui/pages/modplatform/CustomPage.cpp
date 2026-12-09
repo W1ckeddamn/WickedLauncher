@@ -212,32 +212,15 @@ void CustomPage::suggestCurrent()
     }
 
     // There isn't a selected version if the version list is empty
-    QString suggestedName = m_selectedVersion->descriptor();
-    VanillaCreationTask* task = nullptr;
     if (m_selectedLoaderVersion == nullptr) {
-        task = new VanillaCreationTask(m_selectedVersion);
+        m_dialog->setSuggestedPack(m_selectedVersion->descriptor(), new VanillaCreationTask(m_selectedVersion));
     } else {
-        suggestedName = QString("%1 %2").arg(m_selectedVersion->descriptor(), m_selectedLoader.displayName());
+        QString suggestedName = QString("%1 %2").arg(m_selectedVersion->descriptor(), m_selectedLoader.displayName());
         const auto componentId = m_selectedLoader.componentId();
         Q_ASSERT(componentId.has_value());
-        task = new VanillaCreationTask(m_selectedVersion, componentId.value(), m_selectedLoaderVersion);
+        m_dialog->setSuggestedPack(suggestedName, new VanillaCreationTask(m_selectedVersion, componentId.value(), m_selectedLoaderVersion));
     }
-    if (m_serverOnly)
-        suggestedName = tr("%1 Server").arg(suggestedName);
-    task->setServerOnly(m_serverOnly);
-    m_dialog->setSuggestedPack(suggestedName, task);
-    m_dialog->setSuggestedIcon(m_serverOnly ? QStringLiteral("server") : QStringLiteral("default"));
-}
-
-void CustomPage::setServerOnly(bool serverOnly)
-{
-    m_serverOnly = serverOnly;
-    suggestCurrent();
-}
-
-ServerCustomPage::ServerCustomPage(NewInstanceDialog* dialog, QWidget* parent) : CustomPage(dialog, parent)
-{
-    setServerOnly(true);
+    m_dialog->setSuggestedIcon("default");
 }
 
 void CustomPage::setSelectedVersion(BaseVersion::Ptr version)

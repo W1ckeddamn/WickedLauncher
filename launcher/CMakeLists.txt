@@ -289,6 +289,8 @@ set(MINECRAFT_SOURCES
     minecraft/SafeMode.h
     minecraft/server/ServerInstallTask.cpp
     minecraft/server/ServerInstallTask.h
+    minecraft/server/ServerInstanceCreationTask.cpp
+    minecraft/server/ServerInstanceCreationTask.h
     minecraft/server/ServerManager.cpp
     minecraft/server/ServerManager.h
     minecraft/LaunchProfile.cpp
@@ -991,6 +993,8 @@ SET(LAUNCHER_SOURCES
     # GUI - platform pages
     ui/pages/modplatform/CustomPage.cpp
     ui/pages/modplatform/CustomPage.h
+    ui/pages/modplatform/ServerInstancePage.cpp
+    ui/pages/modplatform/ServerInstancePage.h
 
     ui/pages/modplatform/ResourcePage.cpp
     ui/pages/modplatform/ResourcePage.h

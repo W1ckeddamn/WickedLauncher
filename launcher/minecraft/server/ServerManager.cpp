@@ -350,6 +350,10 @@ ServerManager::Config ServerManager::loadConfig(const QString& configPath, const
     const auto object = document.object();
     if (object.contains(QStringLiteral("directory"))) {
         config.directory = object.value(QStringLiteral("directory")).toString();
+        // A relative folder belongs to the instance, so it follows the instance when it is moved.
+        if (!config.directory.isEmpty() && QDir::isRelativePath(config.directory)) {
+            config.directory = QDir::cleanPath(QFileInfo(configPath).absoluteDir().absoluteFilePath(config.directory));
+        }
     }
     if (object.contains(QStringLiteral("jar"))) {
         config.jar = object.value(QStringLiteral("jar")).toString();
@@ -402,8 +406,18 @@ bool ServerManager::saveConfig(const QString& configPath, const Config& config, 
         extraArgs.append(argument);
     }
 
+    // Store folders inside the instance relative to it, so copying or renaming the instance keeps working.
+    auto directory = config.directory;
+    if (!directory.isEmpty()) {
+        const QDir instanceDir(QFileInfo(configPath).absolutePath());
+        const auto relative = QDir::cleanPath(instanceDir.relativeFilePath(QDir(directory).absolutePath()));
+        if (relative != QStringLiteral("..") && !relative.startsWith(QStringLiteral("../")) && QDir::isRelativePath(relative)) {
+            directory = relative;
+        }
+    }
+
     const QJsonObject object{
-        { QStringLiteral("directory"), config.directory },
+        { QStringLiteral("directory"), directory },
         { QStringLiteral("jar"), config.jar },
         { QStringLiteral("argsFile"), config.argsFile },
         { QStringLiteral("javaPath"), config.javaPath },

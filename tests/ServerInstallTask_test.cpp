@@ -1,3 +1,4 @@
+#include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
 #include <QList>
@@ -23,6 +24,10 @@ class ServerInstallTaskTest : public QObject {
     void fabricFailureLeavesFolderEmpty();
     void abortHandlesSynchronousFinished();
     void publishDoesNotReplaceFiles();
+    void paperPrefersStableBuilds();
+    void paperUnsupportedVersion();
+    void purpurUnsupportedVersion();
+    void checksumMismatchFails();
 };
 
 namespace {
@@ -103,6 +108,14 @@ QByteArray readFile(const QString& path)
 
 const QByteArray manifest = R"({"versions":[{"id":"1.20.4","url":"https://test.invalid/version"}]})";
 const QByteArray version = R"({"downloads":{"server":{"url":"https://test.invalid/server.jar"}}})";
+const QByteArray purpurProject = R"({"project":"purpur","metadata":{"current":"1.20.4"},"versions":["1.20.2","1.20.4"]})";
+const QByteArray purpurBuild = R"({"project":"purpur","version":"1.20.4","build":"2176"})";
+const QByteArray paperProject = R"({"project":{"id":"paper"},"versions":{"1.20":["1.20.4","1.20.2"]}})";
+
+QByteArray sha(const QByteArray& data, QCryptographicHash::Algorithm algorithm)
+{
+    return QCryptographicHash::hash(data, algorithm).toHex();
+}
 }  // namespace
 
 void ServerInstallTaskTest::refusesExistingFiles()
@@ -191,7 +204,7 @@ void ServerInstallTaskTest::publishDoesNotReplaceFiles()
     QTemporaryDir dir;
     QVERIFY(dir.isValid());
     Network network;
-    network.responses = { { "new server" } };
+    network.responses = { { purpurProject }, { purpurBuild }, { "new server" } };
     ServerInstallTask task(&network, dir.path(), ServerManager::Kind::Purpur, QStringLiteral("1.20.4"));
     task.start();
     // Simulate a file appearing while the network request is in flight.
@@ -202,6 +215,71 @@ void ServerInstallTaskTest::publishDoesNotReplaceFiles()
     QTRY_VERIFY(task.isFinished());
     QVERIFY(!task.wasSuccessful());
     QCOMPARE(readFile(file.fileName()), QByteArray("original"));
+}
+
+void ServerInstallTaskTest::paperPrefersStableBuilds()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QByteArray stable = "stable paper";
+    const QByteArray builds = QByteArray(R"([
+        {"id": 12, "channel": "ALPHA", "downloads": {"server:default": {"name": "paper-1.20.4-12.jar",
+            "checksums": {"sha256": "00"}, "url": "https://test.invalid/alpha.jar"}}},
+        {"id": 10, "channel": "STABLE", "downloads": {"server:default": {"name": "paper-1.20.4-10.jar",
+            "checksums": {"sha256": ")") + sha(stable, QCryptographicHash::Sha256) + R"("}, "url": "https://test.invalid/stable.jar"}}}
+    ])";
+    Network network;
+    network.responses = { { paperProject }, { builds }, { stable } };
+    ServerInstallTask task(&network, dir.path(), ServerManager::Kind::Paper, QStringLiteral("1.20.4"));
+    task.start();
+    QTRY_VERIFY(task.isFinished());
+    QVERIFY2(task.wasSuccessful(), qPrintable(task.failReason()));
+    QCOMPARE(task.jarName(), QStringLiteral("paper-1.20.4-10.jar"));
+    QCOMPARE(readFile(dir.filePath(task.jarName())), stable);
+}
+
+void ServerInstallTaskTest::paperUnsupportedVersion()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    Network network;
+    network.responses = { { paperProject } };
+    ServerInstallTask task(&network, dir.path(), ServerManager::Kind::Paper, QStringLiteral("1.99"));
+    task.start();
+    QTRY_VERIFY(task.isFinished());
+    QVERIFY(!task.wasSuccessful());
+    QVERIFY(task.failReason().contains(QStringLiteral("1.99")));
+    QCOMPARE(network.requests, 1);
+}
+
+void ServerInstallTaskTest::purpurUnsupportedVersion()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    Network network;
+    network.responses = { { purpurProject } };
+    ServerInstallTask task(&network, dir.path(), ServerManager::Kind::Purpur, QStringLiteral("1.99"));
+    task.start();
+    QTRY_VERIFY(task.isFinished());
+    QVERIFY(!task.wasSuccessful());
+    // The message names the newest version Purpur supports.
+    QVERIFY(task.failReason().contains(QStringLiteral("1.20.4")));
+    QCOMPARE(network.requests, 1);
+}
+
+void ServerInstallTaskTest::checksumMismatchFails()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QByteArray versionWithHash = R"({"downloads":{"server":{"url":"https://test.invalid/server.jar","sha1":")" +
+                                       sha("expected contents", QCryptographicHash::Sha1) + R"("}}})";
+    Network network;
+    network.responses = { { manifest }, { versionWithHash }, { "tampered contents" } };
+    ServerInstallTask task(&network, dir.path(), ServerManager::Kind::Vanilla, QStringLiteral("1.20.4"));
+    task.start();
+    QTRY_VERIFY(task.isFinished());
+    QVERIFY(!task.wasSuccessful());
+    QVERIFY(QDir(dir.path()).isEmpty(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot));
 }
 
 QTEST_GUILESS_MAIN(ServerInstallTaskTest)

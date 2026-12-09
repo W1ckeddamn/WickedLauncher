@@ -7,6 +7,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QCryptographicHash>
 #include <QQueue>
 #include <QString>
 #include <QUrl>
@@ -26,7 +27,8 @@ class QTemporaryDir;
  * Downloads and prepares a new server folder.
  *
  * Supported providers are Vanilla, Paper, Purpur and Fabric (loader downloaded from Fabric's meta
- * service, no installer run required). Forge and NeoForge need their official installer and are
+ * service, no installer run required). Downloads are checked against the checksum the provider
+ * publishes, when it publishes one. Forge and NeoForge need their official installer and are
  * therefore only supported through importing an existing folder.
  */
 class ServerInstallTask : public Task {
@@ -53,13 +55,19 @@ class ServerInstallTask : public Task {
         //! Empty for JSON requests, otherwise the file the response is written to.
         QString target;
         JsonHandler handler;
+        QCryptographicHash::Algorithm hashAlgorithm = QCryptographicHash::Sha256;
+        //! Expected checksum as lowercase hex; empty when the provider publishes none.
+        QByteArray expectedHash;
     };
 
     void enqueueJson(const QUrl& url, JsonHandler handler);
-    void enqueueDownload(const QUrl& url, const QString& fileName);
+    void enqueueDownload(const QUrl& url,
+                         const QString& fileName,
+                         QCryptographicHash::Algorithm hashAlgorithm = QCryptographicHash::Sha256,
+                         const QString& expectedHash = {});
     void startNext();
     void startJson(const QUrl& url);
-    void startDownload(const QUrl& url, const QString& target);
+    void startDownload(const Step& step);
     void finishJson();
     void finishDownload();
     void fail(const QString& reason);
@@ -67,11 +75,18 @@ class ServerInstallTask : public Task {
     bool publishDownloads();
     void resolveVanilla(const QByteArray& json);
     void resolveFabric(const QByteArray& json);
+    void resolvePaperVersions(const QByteArray& json);
+    void resolvePaperBuilds(const QByteArray& json);
+    void resolvePurpurVersions(const QByteArray& json);
+    void resolvePurpurBuild(const QByteArray& json);
 
     QNetworkAccessManager* m_network = nullptr;
     QQueue<Step> m_steps;
     QNetworkReply* m_reply = nullptr;
     QSaveFile* m_file = nullptr;
+    std::unique_ptr<QCryptographicHash> m_hash;
+    QByteArray m_expectedHash;
+    QString m_downloadName;
     JsonHandler m_handler;
     QByteArray m_json;
     std::unique_ptr<QTemporaryDir> m_stagingDirectory;
@@ -83,5 +98,6 @@ class ServerInstallTask : public Task {
     QString m_argsFile;
     //! Vanilla server jar URL discovered while resolving Fabric's dependencies.
     QString m_vanillaServerUrl;
+    QString m_vanillaServerSha1;
     bool m_aborted = false;
 };

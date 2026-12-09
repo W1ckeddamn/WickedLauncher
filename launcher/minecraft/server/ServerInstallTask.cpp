@@ -21,19 +21,57 @@
 
 #include <utility>
 
+#include "BuildConfig.h"
 #include "FileSystem.h"
 
 namespace {
 const QString s_manifestUrl = QStringLiteral("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json");
 
+// PaperMC retired its v2 downloads API; Fill (v3) is the replacement.
+const QString s_paperProjectUrl = QStringLiteral("https://fill.papermc.io/v3/projects/paper");
+
 QString paperBuildsUrl(const QString& version)
 {
-    return QStringLiteral("https://api.papermc.io/v2/projects/paper/versions/%1/builds").arg(version);
+    return QStringLiteral("https://fill.papermc.io/v3/projects/paper/versions/%1/builds").arg(version);
 }
 
-QString purpurDownloadUrl(const QString& version)
+const QString s_purpurProjectUrl = QStringLiteral("https://api.purpurmc.org/v2/purpur");
+
+QString purpurLatestUrl(const QString& version)
 {
-    return QStringLiteral("https://api.purpurmc.org/v2/purpur/%1/latest/download").arg(version);
+    return QStringLiteral("https://api.purpurmc.org/v2/purpur/%1/latest").arg(version);
+}
+
+QString purpurDownloadUrl(const QString& version, const QString& build)
+{
+    return QStringLiteral("https://api.purpurmc.org/v2/purpur/%1/%2/download").arg(version, build);
+}
+
+//! Paper release channels from most to least stable.
+int paperChannelRank(const QString& channel)
+{
+    const auto upper = channel.toUpper();
+    if (upper == QStringLiteral("RECOMMENDED")) {
+        return 0;
+    }
+    if (upper == QStringLiteral("STABLE") || upper == QStringLiteral("DEFAULT")) {
+        return 1;
+    }
+    if (upper == QStringLiteral("BETA")) {
+        return 2;
+    }
+    if (upper == QStringLiteral("ALPHA") || upper == QStringLiteral("EXPERIMENTAL")) {
+        return 3;
+    }
+    return 4;
+}
+
+void prepareRequest(QNetworkRequest& request, int timeout)
+{
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
+    request.setTransferTimeout(timeout);
+    // PaperMC asks API clients to identify themselves.
+    request.setHeader(QNetworkRequest::UserAgentHeader, BuildConfig.USER_AGENT);
 }
 
 QString fabricLoadersUrl(const QString& version)
@@ -116,32 +154,12 @@ void ServerInstallTask::executeTask()
             break;
         case ServerManager::Kind::Paper:
             setStatus(tr("Looking up Paper builds for Minecraft %1").arg(m_version));
-            enqueueJson(QUrl(paperBuildsUrl(m_version)), [this](const QByteArray& data) {
-                const auto object = parseObject(data);
-                const auto builds = object.value(QStringLiteral("builds")).toArray();
-                if (builds.isEmpty()) {
-                    fail(tr("Paper has no builds for Minecraft %1.").arg(m_version));
-                    return;
-                }
-                const auto build = builds.last().toObject();
-                const auto buildNumber = build.value(QStringLiteral("build")).toVariant().toString();
-                const auto downloads = build.value(QStringLiteral("downloads")).toObject();
-                const auto application = downloads.value(QStringLiteral("application")).toObject();
-                const auto name = application.value(QStringLiteral("name")).toString();
-                if (name.isEmpty()) {
-                    fail(tr("Paper did not return a download for build %1.").arg(buildNumber));
-                    return;
-                }
-                const auto url = QStringLiteral("https://api.papermc.io/v2/projects/paper/versions/%1/builds/%2/downloads/%3")
-                                     .arg(m_version, buildNumber, name);
-                m_jarName = name;
-                enqueueDownload(QUrl(url), name);
-            });
+            enqueueJson(QUrl(s_paperProjectUrl), [this](const QByteArray& data) { resolvePaperVersions(data); });
             break;
         case ServerManager::Kind::Purpur:
-            setStatus(tr("Downloading Purpur for Minecraft %1").arg(m_version));
-            enqueueDownload(QUrl(purpurDownloadUrl(m_version)), QStringLiteral("purpur.jar"));
+            setStatus(tr("Looking up Purpur builds for Minecraft %1").arg(m_version));
             m_jarName = QStringLiteral("purpur.jar");
+            enqueueJson(QUrl(s_purpurProjectUrl), [this](const QByteArray& data) { resolvePurpurVersions(data); });
             break;
         case ServerManager::Kind::Forge:
         case ServerManager::Kind::NeoForge:
@@ -181,14 +199,17 @@ void ServerInstallTask::enqueueJson(const QUrl& url, JsonHandler handler)
     m_steps.enqueue({ url, QString(), std::move(handler) });
 }
 
-void ServerInstallTask::enqueueDownload(const QUrl& url, const QString& fileName)
+void ServerInstallTask::enqueueDownload(const QUrl& url,
+                                        const QString& fileName,
+                                        QCryptographicHash::Algorithm hashAlgorithm,
+                                        const QString& expectedHash)
 {
     if (fileName.isEmpty() || fileName == QStringLiteral(".") || fileName == QStringLiteral("..") || fileName.contains(QLatin1Char('/')) ||
         fileName.contains(QLatin1Char('\\')) || fileName.contains(QLatin1Char(':'))) {
         fail(tr("The server provider returned an invalid file name."));
         return;
     }
-    m_steps.enqueue({ url, fileName, nullptr });
+    m_steps.enqueue({ url, fileName, nullptr, hashAlgorithm, expectedHash.trimmed().toLower().toLatin1() });
 }
 
 void ServerInstallTask::startNext()
@@ -210,15 +231,14 @@ void ServerInstallTask::startNext()
         startJson(step.url);
     } else {
         m_handler = nullptr;
-        startDownload(step.url, step.target);
+        startDownload(step);
     }
 }
 
 void ServerInstallTask::startJson(const QUrl& url)
 {
     QNetworkRequest request(url);
-    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    request.setTransferTimeout(60000);
+    prepareRequest(request, 60000);
 
     m_json.clear();
     m_reply = m_network->get(request);
@@ -230,8 +250,9 @@ void ServerInstallTask::startJson(const QUrl& url)
     connect(m_reply, &QNetworkReply::finished, this, &ServerInstallTask::finishJson);
 }
 
-void ServerInstallTask::startDownload(const QUrl& url, const QString& target)
+void ServerInstallTask::startDownload(const Step& step)
 {
+    const auto& target = step.target;
     const auto path = m_stagingDirectory->filePath(target);
     m_file = new QSaveFile(path);
     if (!m_file->open(QIODevice::WriteOnly)) {
@@ -244,14 +265,21 @@ void ServerInstallTask::startDownload(const QUrl& url, const QString& target)
     setStatus(tr("Downloading %1").arg(target));
     setDetails(path);
 
-    QNetworkRequest request(url);
-    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    request.setTransferTimeout(120000);
+    m_downloadName = target;
+    m_expectedHash = step.expectedHash;
+    m_hash = m_expectedHash.isEmpty() ? nullptr : std::make_unique<QCryptographicHash>(step.hashAlgorithm);
+
+    QNetworkRequest request(step.url);
+    prepareRequest(request, 120000);
 
     m_reply = m_network->get(request);
     connect(m_reply, &QNetworkReply::readyRead, this, [this] {
         if (m_reply != nullptr && m_file != nullptr) {
-            m_file->write(m_reply->readAll());
+            const auto chunk = m_reply->readAll();
+            m_file->write(chunk);
+            if (m_hash) {
+                m_hash->addData(chunk);
+            }
         }
     });
     connect(m_reply, &QNetworkReply::downloadProgress, this, [this](qint64 received, qint64 total) {
@@ -317,7 +345,20 @@ void ServerInstallTask::finishDownload()
     }
 
     if (m_file != nullptr) {
-        m_file->write(reply->readAll());
+        const auto rest = reply->readAll();
+        m_file->write(rest);
+        if (m_hash) {
+            m_hash->addData(rest);
+            const auto actual = m_hash->result().toHex();
+            m_hash.reset();
+            if (actual != m_expectedHash) {
+                m_file->cancelWriting();
+                delete m_file;
+                m_file = nullptr;
+                fail(tr("The downloaded %1 is damaged (checksum mismatch). Try again.").arg(m_downloadName));
+                return;
+            }
+        }
         if (!m_file->commit()) {
             const auto fileError = m_file->errorString();
             delete m_file;
@@ -395,7 +436,8 @@ void ServerInstallTask::resolveVanilla(const QByteArray& data)
                 fail(tr("Minecraft %1 has no downloadable server jar.").arg(m_version));
                 return;
             }
-            enqueueDownload(QUrl(serverUrl), QStringLiteral("server.jar"));
+            enqueueDownload(QUrl(serverUrl), QStringLiteral("server.jar"), QCryptographicHash::Sha1,
+                            server.value(QStringLiteral("sha1")).toString());
         });
         return;
     }
@@ -420,7 +462,9 @@ void ServerInstallTask::resolveFabric(const QByteArray& data)
 
     enqueueJson(QUrl(versionUrl), [this](const QByteArray& versionData) {
         const auto downloads = parseObject(versionData).value(QStringLiteral("downloads")).toObject();
-        m_vanillaServerUrl = downloads.value(QStringLiteral("server")).toObject().value(QStringLiteral("url")).toString();
+        const auto server = downloads.value(QStringLiteral("server")).toObject();
+        m_vanillaServerUrl = server.value(QStringLiteral("url")).toString();
+        m_vanillaServerSha1 = server.value(QStringLiteral("sha1")).toString();
         if (m_vanillaServerUrl.isEmpty()) {
             fail(tr("Minecraft %1 has no downloadable server jar.").arg(m_version));
             return;
@@ -464,10 +508,89 @@ void ServerInstallTask::resolveFabric(const QByteArray& data)
                 }
 
                 m_jarName = QStringLiteral("fabric-server-launch.jar");
-                enqueueDownload(QUrl(m_vanillaServerUrl), QStringLiteral("server.jar"));
+                enqueueDownload(QUrl(m_vanillaServerUrl), QStringLiteral("server.jar"), QCryptographicHash::Sha1, m_vanillaServerSha1);
                 enqueueDownload(QUrl(fabricServerJarUrl(m_version, loaderVersion, installerVersion)),
                                 QStringLiteral("fabric-server-launch.jar"));
             });
         });
     });
+}
+
+void ServerInstallTask::resolvePaperVersions(const QByteArray& data)
+{
+    // {"versions": {"1.21": ["1.21.11", "1.21.10", ...], ...}}
+    const auto groups = parseObject(data).value(QStringLiteral("versions")).toObject();
+    for (auto it = groups.begin(); it != groups.end(); ++it) {
+        for (const auto& value : it.value().toArray()) {
+            if (value.toString() == m_version) {
+                enqueueJson(QUrl(paperBuildsUrl(m_version)), [this](const QByteArray& builds) { resolvePaperBuilds(builds); });
+                return;
+            }
+        }
+    }
+    fail(tr("Paper does not have builds for Minecraft %1 yet. Choose another version or server type.").arg(m_version));
+}
+
+void ServerInstallTask::resolvePaperBuilds(const QByteArray& data)
+{
+    const auto builds = QJsonDocument::fromJson(data).array();
+    QJsonObject best;
+    int bestRank = 0;
+    qint64 bestId = -1;
+    for (const auto& value : builds) {
+        const auto build = value.toObject();
+        const auto download = build.value(QStringLiteral("downloads")).toObject().value(QStringLiteral("server:default")).toObject();
+        if (download.value(QStringLiteral("url")).toString().isEmpty()) {
+            continue;
+        }
+        const int rank = paperChannelRank(build.value(QStringLiteral("channel")).toString());
+        const auto id = build.value(QStringLiteral("id")).toVariant().toLongLong();
+        if (bestId < 0 || rank < bestRank || (rank == bestRank && id > bestId)) {
+            best = build;
+            bestRank = rank;
+            bestId = id;
+        }
+    }
+    if (bestId < 0) {
+        fail(tr("Paper has no builds for Minecraft %1.").arg(m_version));
+        return;
+    }
+
+    const auto download = best.value(QStringLiteral("downloads")).toObject().value(QStringLiteral("server:default")).toObject();
+    const auto name = download.value(QStringLiteral("name")).toString(QStringLiteral("paper-%1-%2.jar").arg(m_version).arg(bestId));
+    const auto sha256 = download.value(QStringLiteral("checksums")).toObject().value(QStringLiteral("sha256")).toString();
+    const auto channel = best.value(QStringLiteral("channel")).toString();
+    setStatus(tr("Downloading Paper %1 build %2 (%3)").arg(m_version).arg(bestId).arg(channel.toLower()));
+    m_jarName = name;
+    enqueueDownload(QUrl(download.value(QStringLiteral("url")).toString()), name, QCryptographicHash::Sha256, sha256);
+}
+
+void ServerInstallTask::resolvePurpurVersions(const QByteArray& data)
+{
+    const auto object = parseObject(data);
+    for (const auto& value : object.value(QStringLiteral("versions")).toArray()) {
+        if (value.toString() == m_version) {
+            enqueueJson(QUrl(purpurLatestUrl(m_version)), [this](const QByteArray& build) { resolvePurpurBuild(build); });
+            return;
+        }
+    }
+    const auto current = object.value(QStringLiteral("metadata")).toObject().value(QStringLiteral("current")).toString();
+    if (current.isEmpty()) {
+        fail(tr("Purpur does not have builds for Minecraft %1 yet. Choose another version or server type.").arg(m_version));
+    } else {
+        fail(tr("Purpur does not have builds for Minecraft %1 yet. The newest version Purpur supports is %2.").arg(m_version, current));
+    }
+}
+
+void ServerInstallTask::resolvePurpurBuild(const QByteArray& data)
+{
+    const auto build = parseObject(data);
+    const auto number = build.value(QStringLiteral("build")).toVariant().toString();
+    if (number.isEmpty()) {
+        fail(tr("Purpur returned no build for Minecraft %1.").arg(m_version));
+        return;
+    }
+    setStatus(tr("Downloading Purpur %1 build %2").arg(m_version, number));
+    enqueueDownload(QUrl(purpurDownloadUrl(m_version, number)), QStringLiteral("purpur.jar"), QCryptographicHash::Md5,
+                    build.value(QStringLiteral("md5")).toString());
 }

@@ -154,7 +154,7 @@ class ServerManagerTest : public QObject {
     {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        const QDir root(dir.path());
+        QDir root(dir.path());
         QVERIFY(root.mkpath(QStringLiteral("old/server")));
 
         ServerManager::Config config;

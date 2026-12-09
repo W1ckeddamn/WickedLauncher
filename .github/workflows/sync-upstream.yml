@@ -18,7 +18,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
         with:
-          ref: develop
+          ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
           submodules: recursive
           token: ${{ secrets.GITHUB_TOKEN }}
@@ -69,5 +69,5 @@ jobs:
           # Обновляем сабмодули при необходимости
           git submodule update --init --recursive
 
-          # Отправляем в ваш форк
-          git push origin develop
+          # Отправляем в основную ветку форка (в ней все фичи)
+          git push origin HEAD:${{ github.event.repository.default_branch }}
